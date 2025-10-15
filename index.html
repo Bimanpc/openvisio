@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>AI LLM Visio Opener</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root { --bg:#0f1218; --panel:#171b23; --text:#e6e6e6; --muted:#9aa3ad; --accent:#4ca3ff; --ok:#3ecf8e; --warn:#ffb020; }
+    html, body { margin:0; padding:0; background:var(--bg); color:var(--text); font-family:system-ui,Segoe UI,Arial,sans-serif; }
+    header { padding:16px 20px; border-bottom:1px solid #222833; display:flex; align-items:center; gap:12px; }
+    header h1 { font-size:18px; margin:0; }
+    main { display:grid; grid-template-columns: 380px 1fr; gap:18px; padding:18px; }
+    .card { background:var(--panel); border:1px solid #222833; border-radius:10px; }
+    .card h2 { font-size:14px; margin:0; padding:12px 14px; border-bottom:1px solid #222833; color:var(--muted); letter-spacing:0.3px; }
+    .card .body { padding:14px; display:flex; flex-direction:column; gap:10px; }
+    input[type="text"], textarea { width:100%; background:#121620; color:var(--text); border:1px solid #222833; border-radius:8px; padding:10px 12px; font-size:14px; outline:none; }
+    textarea { min-height:140px; resize:vertical; }
+    .row { display:flex; gap:10px; }
+    button { background:#1c2230; color:var(--text); border:1px solid #283042; border-radius:8px; padding:10px 12px; font-size:14px; cursor:pointer; }
+    button.primary { background:var(--accent); color:#02101e; border-color:#3288dd; font-weight:600; }
+    button.ok { background:var(--ok); color:#02101e; border-color:#2aa66e; font-weight:600; }
+    button.warn { background:var(--warn); color:#1f1400; border-color:#e89a00; font-weight:600; }
+    .muted { color:var(--muted); font-size:12px; }
+    .log { background:#0e1320; border:1px dashed #283042; border-radius:8px; padding:10px; min-height:80px; font-family:ui-monospace,Consolas,monospace; white-space:pre-wrap; }
+    .split { display:grid; grid-template-columns: 1fr 1fr; gap:10px; }
+    .msg { padding:8px 10px; border-radius:8px; background:#101522; margin:6px 0; }
+    .msg.user { border-left:4px solid var(--accent); }
+    .msg.assistant { border-left:4px solid var(--ok); }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; background:#101522; border:1px solid #283042; font-size:12px; color:var(--muted); }
+    a.inline { color:var(--accent); text-decoration:none; }
+    footer { padding:10px 18px; border-top:1px solid #222833; display:flex; justify-content:space-between; color:var(--muted); font-size:12px; }
+    @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <span class="badge">Visio</span>
+    <h1>AI LLM Visio opener</h1>
+  </header>
+
+  <main>
+    <!-- Left: File source + openers -->
+    <section class="card">
+      <h2>Visio source URL and openers</h2>
+      <div class="body">
+        <label class="muted">Paste a public .vsdx/.vsd URL (HTTP/HTTPS)</label>
+        <input id="visioUrl" type="text" placeholder="https://example.com/diagram.vsdx" />
+
+        <div class="row">
+          <button id="validateBtn">Validate URL</button>
+          <button id="clearBtn">Clear</button>
+        </div>
+
+        <div class="split">
+          <div>
+            <label class="muted">Open in Office Online viewer</label>
+            <button id="openOffice" class="primary">Open in browser</button>
+            <div id="officeLink" class="muted"></div>
+          </div>
+          <div>
+            <label class="muted">Open in Visio desktop (Windows)</label>
+            <button id="openDesktop" class="ok">Open in Visio</button>
+            <div class="muted">Uses ms-visio protocol: ms-visio:ofe|u|<span id="protoPreview"></span></div>
+          </div>
+        </div>
+
+        <div>
+          <label class="muted">Status</label>
+          <div id="status" class="log">Awaiting URL…</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right: AI chat -->
+    <section class="card">
+      <h2>AI assistant for Visio context</h2>
+      <div class="body">
+        <label class="muted">Your question or instruction</label>
+        <textarea id="userMsg" placeholder="Summarize the swimlanes, list shapes by type, suggest improvements…"></textarea>
+
+        <div class="row">
+          <button id="askBtn" class="primary">Ask AI</button>
+          <button id="stopBtn" class="warn">Stop</button>
+        </div>
+
+        <div class="row">
+          <label class="muted">LLM endpoint</label>
+          <input id="apiUrl" type="text" placeholder="https://your-llm-endpoint/chat" />
+        </div>
+        <div class="row">
+          <label class="muted">API key (optional)</label>
+          <input id="apiKey" type="text" placeholder="Bearer XXX..." />
+        </div>
+
+        <div>
+          <label class="muted">Conversation</label>
+          <div id="chat" class="log"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div>Tip: Host your .vsdx on a reachable URL (SharePoint, OneDrive, S3, web server) for seamless opening.</div>
+    <div>Protocol support requires Visio installed on Windows.</div>
+  </footer>
+
+  <script>
+    // --- Utilities ---
+    const el = id => document.getElementById(id);
+    const encode = src => encodeURIComponent(src.trim());
+    const isHttp = url => /^https?:\/\//i.test(url.trim());
+    const officeView = url => `https://view.officeapps.live.com/op/view.aspx?src=${encode(url)}`;
+    const visioProto = url => `ms-visio:ofe|u|${url.trim()}`;
+    const appendChat = (role, text) => {
+      const box = el('chat');
+      const div = document.createElement('div');
+      div.className = `msg ${role}`;
+      div.textContent = `${role === 'user' ? 'You' : 'Assistant'}: ${text}`;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    };
+    const logStatus = (text) => { el('status').textContent = text; };
+
+    // --- URL validation and previews ---
+    el('validateBtn').addEventListener('click', async () => {
+      const url = el('visioUrl').value.trim();
+      if (!url) { logStatus('No URL provided.'); return; }
+      if (!isHttp(url)) { logStatus('URL must start with http:// or https://'); return; }
+
+      // Lightweight HEAD check (may be blocked by CORS; best-effort)
+      logStatus('Validating URL…');
+      try {
+        const res = await fetch(url, { method: 'HEAD' });
+        const ct = res.headers.get('content-type') || '';
+        const ok = res.ok && /visio|vdx|zip|octet-stream/i.test(ct);
+        logStatus(`HEAD ${res.status}. Content-Type: ${ct || 'unknown'}. ${ok ? 'Looks usable.' : 'Proceed if accessible.'}`);
+      } catch (e) {
+        logStatus('Validation attempt failed (likely CORS). Proceed if you trust the source.');
+      }
+
+      // Preview links
+      el('officeLink').innerHTML = `<a class="inline" href="${officeView(url)}" target="_blank" rel="noopener">view.officeapps.live.com</a>`;
+      el('protoPreview').textContent = url;
+    });
+
+    el('clearBtn').addEventListener('click', () => {
+      el('visioUrl').value = '';
+      el('officeLink').textContent = '';
+      el('protoPreview').textContent = '';
+      logStatus('Cleared. Awaiting URL…');
+    });
+
+    // --- Openers ---
+    el('openOffice').addEventListener('click', () => {
+      const url = el('visioUrl').value.trim();
+      if (!isHttp(url)) { logStatus('Provide a valid http/https URL first.'); return; }
+      window.open(officeView(url), '_blank', 'noopener');
+      logStatus('Opened Office Online viewer in a new tab.');
+    });
+
+    el('openDesktop').addEventListener('click', () => {
+      const url = el('visioUrl').value.trim();
+      if (!isHttp(url)) { logStatus('Provide a valid http/https URL first.'); return; }
+      // Launch Visio via custom protocol (Windows with Visio installed)
+      window.location.href = visioProto(url);
+      logStatus('Requested Visio desktop to open the file via protocol.');
+    });
+
+    // --- AI chat ---
+    let abortCtrl = null;
+
+    el('askBtn').addEventListener('click', async () => {
+      const question = el('userMsg').value.trim();
+      const fileUrl = el('visioUrl').value.trim();
+      const endpoint = el('apiUrl').value.trim();
+      const apiKey = el('apiKey').value.trim();
+
+      if (!endpoint) { appendChat('assistant', 'Set your LLM endpoint URL first.'); return; }
+      if (!question) { appendChat('assistant', 'Type a question or instruction.'); return; }
+
+      appendChat('user', question);
+      abortCtrl = new AbortController;
+
+      // Example JSON body following common chat formats.
+      const body = {
+        model: 'your-llm-model',
+        messages: [
+          { role: 'system', content: 'You are a Visio-savvy assistant. When a Visio URL is provided, reason about likely diagram content (process flow, network, org chart). Be concise and practical.' },
+          { role: 'user', content: `${question}\n\nVisio file URL: ${fileUrl || '(none)'}\nIf URL is provided, consider context. If not, respond generally.` }
+        ],
+        temperature: 0.3,
+        stream: false
+      };
+
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(apiKey ? { 'Authorization': apiKey } : {})
+          },
+          body: JSON.stringify(body),
+          signal: abortCtrl.signal
+        });
+        if (!res.ok) {
+          appendChat('assistant', `LLM error ${res.status}. Check endpoint, key, and CORS.`);
+          return;
+        }
+        const data = await res.json();
+        // Adapt to your endpoint response shape:
+        const reply =
+          data?.choices?.[0]?.message?.content ||
+          data?.output ||
+          data?.reply ||
+          JSON.stringify(data);
+        appendChat('assistant', reply);
+      } catch (e) {
+        if (e.name === 'AbortError') {
+          appendChat('assistant', 'Request cancelled.');
+        } else {
+          appendChat('assistant', 'Network/CORS error. Try a proxy or server-side relay.');
+        }
+      } finally {
+        abortCtrl = null;
+      }
+    });
+
+    el('stopBtn').addEventListener('click', () => {
+      if (abortCtrl) abortCtrl.abort();
+    });
+  </script>
+</body>
+</html>
